@@ -16,20 +16,34 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Unzip source
-        run: unzip -q *.zip
-
-      - name: Build Debug APK
-        working-directory: TouchXYSens
-        run: gradle assembleDebug --stacktrace --rerun-tasks
-
-      - name: Dump CMake/Ninja errors on failure
-        if: failure()
+      - name: Unzip & find Android project
         run: |
-          grep -rnE "error:|fatal error:|undefined reference|ninja: build stopped" TouchXYSens/app/.cxx | tail -n 60 || true
+          unzip -q TouchXYSens-1.32.2-fixed.zip -d work_src
+          APP_GRADLE=$(find work_src -path "*/app/build.gradle*" | head -n 1)
+          if [ -z "$APP_GRADLE" ]; then
+            echo "Không tìm thấy app/build.gradle trong zip"
+            find work_src -maxdepth 3
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$(dirname "$APP_GRADLE")")
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+          echo "Found project at: $PROJ_DIR"
 
-      - uses: actions/upload-artifact@v4
+      - name: Build Debug APK & capture CMake/Ninja errors
+        run: |
+          set -o pipefail
+          cd "$PROJ_DIR"
+          gradle assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          EXIT_CODE=$?
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== LỖI GẦN NHẤT (CMake / Ninja / Clang) ==="
+            grep -nC 8 -E "error:|fatal error:|undefined reference|ninja: build stopped|CMake Error" "$GITHUB_WORKSPACE/gradle.log" | tail -n 100 || true
+            exit $EXIT_CODE
+          fi
+
+      - name: Upload APK
         if: success()
+        uses: actions/upload-artifact@v4
         with:
           name: TeaTouch-apk
-          path: TouchXYSens/app/build/outputs/apk/debug/*.apk
+          path: work_src/**/app/build/outputs/apk/debug/*.apk
